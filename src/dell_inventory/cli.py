@@ -8,6 +8,8 @@ from pathlib import Path
 
 from .client import DellSupportClient, DellSupportError
 from .exporters import export_csv, export_json, export_xlsx
+from .models import ServerConfiguration
+from .parser import components_from_payload, extract_embedded_payload
 
 def _read_tags(path: Path) -> list[str]:
     with path.open(newline="", encoding="utf-8-sig") as handle:
@@ -30,6 +32,9 @@ def build_parser() -> argparse.ArgumentParser:
     one.add_argument("service_tag")
     batch = sub.add_parser("batch", help="Look up Service Tags from a CSV")
     batch.add_argument("input_csv", type=Path)
+    imported = sub.add_parser("import-html", help="Import a Dell configuration page saved from a browser")
+    imported.add_argument("service_tag")
+    imported.add_argument("html_file", type=Path, help="Saved Dell configuration page HTML")
     return parser
 
 def main(argv: list[str] | None = None) -> int:
@@ -40,6 +45,31 @@ def main(argv: list[str] | None = None) -> int:
     if invalid or not formats:
         print(f"Unsupported output format(s): {', '.join(sorted(invalid))}", file=sys.stderr)
         return 2
+    if args.command == "import-html":
+        try:
+            tag = DellSupportClient.validate_service_tag(args.service_tag)
+            page_html = args.html_file.read_text(encoding="utf-8")
+            payload = extract_embedded_payload(page_html)
+            components = components_from_payload(payload)
+            if not components:
+                raise ValueError("The saved page contains no recognizable configuration components.")
+            config = ServerConfiguration(
+                service_tag=tag,
+                source_url=f"https://www.dell.com/support/home/en-in/product-support/servicetag/{tag}/configuration",
+                components=components,
+                raw_payload=payload,
+            )
+            args.outdir.mkdir(parents=True, exist_ok=True)
+            exporters = {"xlsx": export_xlsx, "csv": export_csv, "json": export_json}
+            for fmt in sorted(formats):
+                destination = args.outdir / f"{tag}.{fmt}"
+                exporters[fmt]([config], destination)
+                logging.info("Wrote %s", destination)
+            logging.info("%s: imported %d components from saved Dell HTML", tag, len(components))
+            return 0
+        except (OSError, ValueError) as exc:
+            logging.error("HTML import failed: %s", exc)
+            return 1
     try:
         tags = [args.service_tag] if args.command == "lookup" else _read_tags(args.input_csv)
     except (OSError, ValueError) as exc:
