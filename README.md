@@ -1,61 +1,60 @@
 # Dell Inventory
 
-Python CLI to retrieve Dell servers' **original factory-shipped configuration** by Service Tag and export the captured component data to JSON, CSV, and Excel.
+Python CLI for retrieving Dell servers' **Original Configuration (as shipped)** by Service Tag and exporting the result to Excel, CSV and JSON.
 
-> **v1 scope:** Original/as-shipped configuration only. iDRAC/Redfish discovery of currently installed hardware is deliberately out of scope and can be added as a later provider.
+## Scope
 
-## Features
-
-- Single Service Tag lookup and bulk lookup from CSV.
-- Dell Support website workflow through a browser automation client.
-- Preserve raw Dell component descriptions and quantities; normalize common component categories without discarding source text.
-- JSON, CSV, and Excel exports.
-- Parser tests using a saved HTML fixture.
-
-## Important limitations
-
-Dell's support pages are not a stable public API contract. Browser selectors and extraction logic may need updates when Dell changes its page, consent flow, authentication requirements, or anti-automation controls. This tool does not bypass login, CAPTCHA, access controls, or rate limits.
-
-**Live Dell page extraction has not yet been validated against Service Tag GTF2SF3.** Treat the initial implementation as a prototype until the result is compared with Dell's Product Specifications page.
-
-Use only Service Tags and systems you are authorized to inventory. Never commit Dell credentials, session cookies, or actual inventory exports.
+v1 reads the original factory configuration published through Dell Support. It does not query iDRAC and does not claim to represent currently installed hardware. The data model preserves Dell SKU numbers, Dell part numbers, descriptions, quantities and the raw source payload.
 
 ## Install
 
 ```bash
-python -m venv .venv
+python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
-pip install -e .
-playwright install chromium
+pip install -e '.[dev]'
 ```
 
-## Usage
-
-Single Service Tag:
+## Single Service Tag
 
 ```bash
-dell-inventory lookup GTF2SF3 --out-dir reports
+dell-inventory --outdir exports --formats xlsx,csv,json lookup GTF2SF3
 ```
 
-Bulk CSV (one Service Tag per row; header may be `service_tag`, `servicetag`, or `tag`):
+## Bulk lookup
+
+Create a CSV with a `service_tag` column, then run:
 
 ```bash
-dell-inventory bulk examples/service_tags.csv --out-dir reports
+dell-inventory --outdir exports --formats xlsx,csv,json --delay 2 batch service_tags.csv
 ```
 
-Outputs: `dell_inventory.json`, `dell_inventory.csv`, and `dell_inventory.xlsx`. The workbook has Systems and Components worksheets.
+The batch produces combined Excel, CSV and JSON files. Failed lookups are recorded in `lookup_errors.csv`.
+
+## Excel workbook
+
+- **Servers:** one row per server.
+- **Components:** one row per returned component / piece part.
+- **Raw JSON:** original payload captured from Dell Support for audit and parser troubleshooting.
+
+## Source and limitations
+
+This implementation reads the Dell Support product configuration page and parses its embedded configuration payload. It is an unofficial page parser, not a supported public API contract. Dell may change the page markup or payload delivery, rate-limit requests, or block automated access. The client uses ordinary HTTP requests and does not bypass authentication, CAPTCHAs or access controls.
+
+Dell's documented Product Specifications workflow distinguishes Original Configuration from current installed hardware. Live lookup of Service Tag GTF2SF3 remains to be validated in an environment with access to Dell's full page response.
 
 ## Tests
 
 ```bash
-pip install -e ".[dev]"
 pytest -q
+ruff check .
 ```
 
 ## Roadmap
 
-1. Validate live Dell extraction with GTF2SF3.
-2. Expand selectors for Dell Product Specifications page variants and preserve Dell part numbers.
-3. Add retries, request pacing, diagnostics, and optional saved HTML snapshots.
-4. Add actual installed-hardware discovery through iDRAC/Redfish as v2.
+1. Validate live extraction against GTF2SF3 and compare every Dell part/quantity with the web UI.
+2. Harden against Dell page variations and add sanitized captured fixtures.
+3. Add iDRAC Redfish discovery as a separate data source.
+4. Compare factory-shipped and currently installed configurations.
+
+Do not commit credentials, cookies, customer Service Tag lists or actual inventory exports.
