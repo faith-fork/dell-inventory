@@ -8,14 +8,19 @@ from bs4 import BeautifulSoup
 
 from .models import ServerConfiguration
 from .parser import components_from_payload, extract_embedded_payload
+from .providers import ConfigurationProvider
+
 
 class DellSupportError(RuntimeError):
     """Dell Support lookup or extraction failed."""
 
-class DellSupportClient:
-    """Retrieve the original factory configuration from Dell's public support page.
 
-    This is an unofficial page parser, not a Dell-supported public API integration.
+class DellSupportClient(ConfigurationProvider):
+    """Unofficial parser for Dell's public Support configuration page.
+
+    This adapter is retained as a best-effort source. It is not a Dell-supported
+    public API integration and must not be confused with the future TechDirect
+    as-shipped configuration provider.
     """
 
     BASE_URL = "https://www.dell.com/support/home/en-in/product-support/servicetag/{tag}/configuration"
