@@ -1,0 +1,41 @@
+name: live-dell-lookup
+
+on:
+  workflow_dispatch:
+    inputs:
+      service_tag:
+        description: Dell Service Tag to validate against the live Original Configuration page
+        required: true
+        default: GTF2SF3
+        type: string
+
+jobs:
+  lookup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install .
+      - name: Query Dell Original Configuration
+        env:
+          SERVICE_TAG: ${{ inputs.service_tag }}
+        run: |
+          python - <<'PY'
+          import os
+          from dell_inventory.client import DellSupportClient
+          tag = os.environ["SERVICE_TAG"]
+          config = DellSupportClient(delay_seconds=0).lookup(tag)
+          print(f"Service Tag: {config.service_tag}")
+          print(f"Model: {config.model or 'not identified'}")
+          print(f"Components parsed: {len(config.components)}")
+          for item in config.components:
+              description = item.part_description or item.sku_description
+              if item.category == "Storage" or "hard drive" in description.casefold():
+                  print(f"STORAGE | {item.quantity} | {item.part_number} | {description}")
+          PY
