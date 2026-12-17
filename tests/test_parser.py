@@ -1,17 +1,24 @@
 from pathlib import Path
-from dell_inventory.parser import classify_description, parse_dell_product_specifications
+
+from dell_inventory.parser import components_from_payload, extract_embedded_payload
 
 FIXTURE = Path(__file__).parent / "fixtures" / "dell_parts.html"
 
-def test_parse_original_configuration_components():
-    result = parse_dell_product_specifications(FIXTURE.read_text(), "gtf2sf3")
-    assert result.service_tag == "GTF2SF3"
-    assert len(result.components) == 4
-    assert result.components[0].category == "Storage"
-    assert result.components[1].category == "CPU"
-    assert result.components[2].category == "Memory"
-    assert result.components[3].category == "Network"
+def test_extracts_hidden_dell_parts_json():
+    payload = extract_embedded_payload(FIXTURE.read_text(encoding="utf-8"))
+    components = components_from_payload(payload)
+    assert len(components) == 2
+    assert components[0].part_number == "400-BLBG"
+    assert components[0].quantity == "1"
+    assert "18TB" in components[0].part_description
+    assert components[0].category == "Storage"
+    assert components[1].category == "Processor"
 
-def test_classification_is_best_effort():
-    assert classify_description("PERC H755 RAID Controller") == "RAID"
-    assert classify_description("Unknown accessory") == "Other"
+def test_nested_parts_are_not_duplicated():
+    payload = [{"SkuNumber": "SKU-1", "SkuDescription": "Drive", "Parts": [
+        {"PartNumber": "P-1", "Description": "SAS HDD", "Qty": 2}
+    ]}]
+    components = components_from_payload(payload)
+    assert len(components) == 1
+    assert components[0].sku_number == "SKU-1"
+    assert components[0].quantity == "2"

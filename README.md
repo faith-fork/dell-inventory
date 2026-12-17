@@ -1,61 +1,81 @@
 # Dell Inventory
 
-Python CLI to retrieve Dell servers' **original factory-shipped configuration** by Service Tag and export the captured component data to JSON, CSV, and Excel.
+Python CLI for retrieving Dell servers' **Original Configuration (as shipped)** by Service Tag and exporting the result to Excel, CSV and JSON.
 
-> **v1 scope:** Original/as-shipped configuration only. iDRAC/Redfish discovery of currently installed hardware is deliberately out of scope and can be added as a later provider.
+## Scope
 
-## Features
-
-- Single Service Tag lookup and bulk lookup from CSV.
-- Dell Support website workflow through a browser automation client.
-- Preserve raw Dell component descriptions and quantities; normalize common component categories without discarding source text.
-- JSON, CSV, and Excel exports.
-- Parser tests using a saved HTML fixture.
-
-## Important limitations
-
-Dell's support pages are not a stable public API contract. Browser selectors and extraction logic may need updates when Dell changes its page, consent flow, authentication requirements, or anti-automation controls. This tool does not bypass login, CAPTCHA, access controls, or rate limits.
-
-**Live Dell page extraction has not yet been validated against Service Tag GTF2SF3.** Treat the initial implementation as a prototype until the result is compared with Dell's Product Specifications page.
-
-Use only Service Tags and systems you are authorized to inventory. Never commit Dell credentials, session cookies, or actual inventory exports.
+The data model preserves Dell SKU numbers, Dell part numbers, descriptions, quantities and the raw source payload. This is factory-shipped hardware, not a report of currently installed hardware.
 
 ## Install
 
 ```bash
-python -m venv .venv
+python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
-pip install -e .
-playwright install chromium
+pip install -e '.[dev]'
 ```
 
-## Usage
-
-Single Service Tag:
+## Single Service Tag
 
 ```bash
-dell-inventory lookup GTF2SF3 --out-dir reports
+dell-inventory --outdir exports --formats xlsx,csv,json lookup GTF2SF3
 ```
 
-Bulk CSV (one Service Tag per row; header may be `service_tag`, `servicetag`, or `tag`):
+## Bulk lookup
+
+Create a CSV with a `service_tag` column, then run:
 
 ```bash
-dell-inventory bulk examples/service_tags.csv --out-dir reports
+dell-inventory --outdir exports --formats xlsx,csv,json --delay 2 batch service_tags.csv
 ```
 
-Outputs: `dell_inventory.json`, `dell_inventory.csv`, and `dell_inventory.xlsx`. The workbook has Systems and Components worksheets.
+The batch produces combined Excel, CSV and JSON files. Failed lookups are recorded in `lookup_errors.csv`.
+
+## Import a browser-saved page
+
+If the Dell configuration page is accessible in a browser and its saved HTML contains the embedded original-configuration payload:
+
+```bash
+dell-inventory --outdir exports --formats xlsx,csv,json import-html GTF2SF3 ./GTF2SF3.html
+```
+
+This is a fallback only. It cannot help when Dell's page itself is inaccessible or the saved page omits the configuration payload.
+
+## Excel workbook
+
+- **Servers:** one row per server.
+- **Components:** one row per returned component / piece part.
+- **Raw JSON:** original payload captured from Dell Support for audit and parser troubleshooting.
+
+## Dell source and API status
+
+The current live provider parses Dell's public Support configuration page. It is an unofficial page parser, not a supported public API contract. Dell may change the page, rate-limit requests or deny access. The client does not bypass authentication, CAPTCHAs or access controls.
+
+Dell's current TechDirect API guidance describes REST APIs using HTTPS, OAuth and JSON, with enrollment and API access managed in the TechDirect dashboard. However, Dell's publicly visible API catalog currently lists a TechDirect PC Management API, not a public Service Tag **as-shipped configuration** endpoint. A Dell procurement integration document describes a TechDirect Services API that can return warranty data and as-shipped configuration, but it does not provide a current public endpoint/schema or prove that this capability is enabled for every customer.
+
+Therefore, do not configure this project with guessed Dell URLs or reuse the warranty API as though it returns factory parts. Before implementing the official provider, obtain from Dell:
+- confirmation that the TechDirect Services API / as-shipped configuration feed is available for our Dell customer account and India region;
+- current API/SDK documentation and supported API version;
+- OAuth flow, token URL, scopes/audience and credential provisioning process;
+- exact endpoint and request parameters for lookup by Service Tag (including bulk limits);
+- response schema and examples containing SKU, Dell part number, description and quantity;
+- rate limits, pagination, retention and support arrangements.
+
+See [Dell API access and onboarding notes](docs/dell-api-access.md) for a ready-to-send request.
 
 ## Tests
 
 ```bash
-pip install -e ".[dev]"
 pytest -q
+ruff check .
 ```
 
 ## Roadmap
 
-1. Validate live Dell extraction with GTF2SF3.
-2. Expand selectors for Dell Product Specifications page variants and preserve Dell part numbers.
-3. Add retries, request pacing, diagnostics, and optional saved HTML snapshots.
-4. Add actual installed-hardware discovery through iDRAC/Redfish as v2.
+1. Confirm live extraction against GTF2SF3 where Dell access is available.
+2. Obtain the current Dell as-shipped API/SDK contract and implement an authorized provider against its documented schema.
+3. Add sanitized response fixtures and contract tests for the official provider.
+4. Add iDRAC Redfish discovery as a separate source for currently installed hardware.
+5. Compare factory-shipped and currently installed configurations.
+
+Do not commit credentials, cookies, customer Service Tag lists or actual inventory exports.

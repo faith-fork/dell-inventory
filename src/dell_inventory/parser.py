@@ -1,86 +1,133 @@
-"""Best-effort parser for Dell Product Specifications HTML."""
 from __future__ import annotations
+
+import html
+import json
 import re
-from bs4 import BeautifulSoup, Tag
-from .models import Component, SystemConfiguration
+from collections.abc import Mapping, Sequence
+from typing import Any
 
-CATEGORY_RULES = (
-    ("CPU", ("processor", "xeon", "intel core", "epyc", "cpu")),
-    ("Memory", ("memory", "dimm", "rdimm", "lrdimm", "ddr4", "ddr5")),
-    ("Storage", ("hard drive", "hdd", "ssd", "solid state", "nvme", "sas", "sata", "drive")),
-    ("Network", ("network", "nic", "ethernet", "broadcom", "mellanox", "qlogic")),
-    ("RAID", ("raid", "perc", "sas controller", "storage controller")),
-    ("GPU", ("gpu", "graphics", "nvidia", "amd instinct")),
-    ("Power", ("power supply", "psu", "watt power")),
-    ("PCIe / Expansion", ("pcie", "pci-e", "riser", "host bus adapter", "hba", "fibre channel")),
-)
+from bs4 import BeautifulSoup
 
-def classify_description(description: str) -> str:
-    lowered = description.casefold()
-    for category, keywords in CATEGORY_RULES:
-        if any(word in lowered for word in keywords):
+from .models import Component
+
+FIELD_ALIASES = {
+    "sku_number": ("SkuNumber", "skuNumber", "sku_number", "sku"),
+    "sku_description": ("SkuDescription", "skuDescription", "sku_description"),
+    "part_number": ("PartNumber", "partNumber", "part_number", "DellPartNumber"),
+    "part_description": ("Description", "PartDescription", "partDescription", "part_description"),
+    "quantity": ("Qty", "Quantity", "quantity", "qty"),
+    "commodity_name": ("CommodityName", "commodityName", "commodity_name", "Commodity"),
+}
+
+def _first(mapping: Mapping[str, Any], aliases: tuple[str, ...]) -> Any:
+    for key in aliases:
+        if key in mapping and mapping[key] is not None:
+            return mapping[key]
+    return ""
+
+def classify_component(text: str) -> str:
+    value = text.casefold()
+    rules = (
+        ("Processor", ("processor", "cpu", "xeon", "epyc")),
+        ("Memory", ("memory", "dimm", "rdimm", "lrdimm", "ddr4", "ddr5")),
+        ("Storage", ("hard drive", "hdd", "ssd", "nvme", "sas", "sata", "solid state", "drive")),
+        ("Network", ("network", "ethernet", "nic", "converged network", "infiniband", "sfp", "rj45")),
+        ("RAID / Storage Controller", ("perc", "raid controller", "hba", "host bus adapter")),
+        ("GPU / Accelerator", ("gpu", "nvidia", "accelerator")),
+        ("Power", ("power supply", "power supply unit", "psu")),
+        ("Chassis / Cooling", ("fan", "heatsink", "chassis", "backplane", "riser", "bezel")),
+    )
+    for category, needles in rules:
+        if any(needle in value for needle in needles):
             return category
     return "Other"
 
-def _clean(value: str) -> str:
-    return re.sub(r"\\s+", " ", value).strip()
+def _walk_records(value: Any):
+    """Yield SKU-like mappings while avoiding duplicate nested piece-part records."""
+    if isinstance(value, Mapping):
+        has_parts = any(key in value for key in ("Parts", "parts", "Part", "part"))
+        if any(k in value for k in ("SkuNumber", "SkuDescription", "PartNumber", "Description", "Parts")):
+            yield value
+        for key, child in value.items():
+            if has_parts and key in ("Parts", "parts", "Part", "part"):
+                continue
+            yield from _walk_records(child)
+    elif isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        for child in value:
+            yield from _walk_records(child)
 
-def _quantity(text: str) -> int | None:
-    match = re.search(r"\\b(?:qty|quantity)\\s*[:x]?\\s*(\\d+)\\b", text, re.I)
-    if match:
-        return int(match.group(1))
-    match = re.match(r"\\s*(\\d+)\\s*[x×]\\s+", text)
-    return int(match.group(1)) if match else None
+def _extract_parts_container(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    for key in ("Parts", "parts", "Part", "part"):
+        value = record.get(key)
+        if isinstance(value, list):
+            return [item for item in value if isinstance(item, Mapping)]
+        if isinstance(value, Mapping):
+            return [value]
+    return []
 
-def _part_number(text: str) -> str | None:
-    for pattern in (r"\\b(?:part\\s*(?:number|#|no\\.?))\\s*[:#]?\\s*([A-Z0-9][A-Z0-9-]{3,})", r"\\bDP/N\\s*[:#]?\\s*([A-Z0-9-]{4,})"):
-        match = re.search(pattern, text, re.I)
-        if match:
-            return match.group(1)
+def components_from_payload(payload: Any) -> list[Component]:
+    components: list[Component] = []
+    seen: set[str] = set()
+    for record in _walk_records(payload):
+        parts = _extract_parts_container(record)
+        for part in (parts or [record]):
+            sku = str(_first(record, FIELD_ALIASES["sku_number"]) or _first(part, FIELD_ALIASES["sku_number"]) or "")
+            sku_desc = str(_first(record, FIELD_ALIASES["sku_description"]) or _first(part, FIELD_ALIASES["sku_description"]) or "")
+            part_no = str(_first(part, FIELD_ALIASES["part_number"]) or _first(record, FIELD_ALIASES["part_number"]) or "")
+            description = str(_first(part, FIELD_ALIASES["part_description"]) or _first(record, FIELD_ALIASES["part_description"]) or "")
+            qty = str(_first(part, FIELD_ALIASES["quantity"]) or _first(record, FIELD_ALIASES["quantity"]) or "")
+            commodity = str(_first(part, FIELD_ALIASES["commodity_name"]) or _first(record, FIELD_ALIASES["commodity_name"]) or "")
+            if not any((sku, sku_desc, part_no, description, qty, commodity)):
+                continue
+            identity = json.dumps([sku, sku_desc, part_no, description, qty, commodity], ensure_ascii=False)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            components.append(Component(
+                sku_number=sku, sku_description=sku_desc, part_number=part_no,
+                part_description=description, quantity=qty, commodity_name=commodity,
+                category=classify_component(" ".join((sku_desc, description, commodity))),
+                raw=dict(part),
+            ))
+    return components
+
+def _decode_json_candidate(candidate: str) -> Any | None:
+    text = candidate.strip().rstrip(";")
+    for _ in range(3):
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            decoded = html.unescape(text)
+            if decoded == text:
+                break
+            text = decoded
     return None
 
-def parse_dell_product_specifications(html: str, service_tag: str, source_url: str | None = None) -> SystemConfiguration:
-    """Extract component rows and retain each complete source row as raw text."""
-    soup = BeautifulSoup(html, "html.parser")
-    config = SystemConfiguration(
-        service_tag=service_tag.strip().upper(), source_url=source_url,
-        page_title=soup.title.get_text(" ", strip=True) if soup.title else None,
+def extract_embedded_payload(page_html: str) -> Any:
+    """Find Dell's embedded original-configuration parts JSON in returned HTML."""
+    soup = BeautifulSoup(page_html, "html.parser")
+    for node in soup.find_all(attrs={"id": re.compile(r"hdnParts", re.I)}):
+        value = node.get("value") or node.get_text()
+        payload = _decode_json_candidate(str(value))
+        if payload is not None:
+            return payload
+
+    patterns = (
+        re.compile(r"hdnParts\s*[:=]\s*['\"](.*?)['\"]\s*[,;]", re.I | re.S),
+        re.compile(r"(?:var\s+)?(?:parts|originalConfiguration|originalConfig)\s*=\s*(['\"])(.*?)\1", re.I | re.S),
     )
-    page_text = _clean(soup.get_text(" ", strip=True))
-    model = re.search(r"PowerEdge\\s+[A-Z0-9-]+", page_text, re.I)
-    if model:
-        config.model = model.group(0)
+    for index, pattern in enumerate(patterns):
+        for match in pattern.finditer(page_html):
+            candidate = match.group(1) if index == 0 else match.group(2)
+            payload = _decode_json_candidate(candidate)
+            if payload is not None:
+                return payload
 
-    seen: set[tuple[str, str | None]] = set()
-    def add(raw: str, section: str | None) -> None:
-        raw = _clean(raw)
-        if len(raw) < 5 or raw.casefold() in {"description", "product specifications", "original configuration"}:
-            return
-        key = (raw, section)
-        if key in seen:
-            return
-        seen.add(key)
-        config.components.append(Component(
-            description=raw, category=classify_description(raw), quantity=_quantity(raw),
-            part_number=_part_number(raw), source_section=section, raw_text=raw,
-        ))
-
-    for table in soup.find_all("table"):
-        heading = table.find_previous(["h1", "h2", "h3", "h4", "caption"])
-        section = _clean(heading.get_text(" ", strip=True)) if heading else None
-        for tr in table.find_all("tr"):
-            cells = [_clean(cell.get_text(" ", strip=True)) for cell in tr.find_all(["th", "td"])]
-            if cells:
-                add(" | ".join(cell for cell in cells if cell), section)
-
-    if not config.components:
-        for heading in soup.find_all(["h2", "h3", "h4"]):
-            section = _clean(heading.get_text(" ", strip=True))
-            container = heading.find_parent(["section", "div"]) or heading.parent
-            if isinstance(container, Tag):
-                for node in container.find_all(["li", "tr"]):
-                    add(node.get_text(" ", strip=True), section)
-
-    if not config.components:
-        config.warnings.append("No component rows found; Dell page layout may have changed or the page may not contain Original Configuration.")
-    return config
+    for script in soup.find_all("script", type="application/json"):
+        payload = _decode_json_candidate(script.string or script.get_text())
+        if payload is not None and components_from_payload(payload):
+            return payload
+    raise ValueError(
+        "Could not locate Dell's original-configuration payload in the returned page. "
+        "Dell may have changed its page markup or data delivery mechanism."
+    )
